@@ -27,6 +27,7 @@ from ingestion.freshness_monitor import run_freshness_monitor
 from api.telemetry import router as telemetry_router
 from api.investigations import router as investigations_router
 from api.evaluation import router as evaluation_router
+from api.security import validate_production_config, warn_insecure_defaults
 from mcp_server.server import build_mcp_asgi, MCP_TOKEN, mcp as mcp_server
 
 logging.basicConfig(
@@ -45,7 +46,13 @@ async def _run_migrations() -> None:
     docker-entrypoint-initdb.d/ as the postgres superuser (required for
     CREATE EXTENSION timescaledb). Later migrations use only IF NOT EXISTS
     DDL and are safe to run with the factoryiq app user.
+
+    Set SKIP_AUTO_MIGRATE=true to disable automatic execution (recommended
+    for production deployments that use a dedicated migration step).
     """
+    if os.environ.get("SKIP_AUTO_MIGRATE", "").lower() == "true":
+        logger.info("SKIP_AUTO_MIGRATE=true: skipping automatic migration execution")
+        return
     pool = get_pool()
     for sql_file in sorted(MIGRATIONS_DIR.glob("*.sql")):
         if sql_file.name == "001_initial.sql":
@@ -140,6 +147,8 @@ async def _seed_equipment_docs() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_production_config()   # exits in PRODUCTION_MODE with weak config
+    warn_insecure_defaults()       # always warns, never exits
     await init_pool()
     logger.info("Database pool initialised")
 
@@ -172,11 +181,21 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# ALLOWED_ORIGINS: comma-separated list of permitted origins, or "*" for
+# unrestricted (development default).  Set a specific origin in production:
+#   ALLOWED_ORIGINS=https://factoryiq.example.com
+_origins_raw = os.environ.get("ALLOWED_ORIGINS", "*")
+_allowed_origins: list[str] = (
+    ["*"] if _origins_raw.strip() == "*"
+    else [o.strip() for o in _origins_raw.split(",") if o.strip()]
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    allow_credentials=False,
 )
 
 app.include_router(telemetry_router)

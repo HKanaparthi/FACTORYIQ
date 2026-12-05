@@ -118,14 +118,20 @@ async def test_investigations_status_allows_failed(db):
 async def test_run_requires_existing_investigation(http):
     """POST /run on nonexistent UUID returns 404."""
     fake = str(uuid.uuid4())
-    r = await http.post(f"{APP_URL}/api/investigations/{fake}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{fake}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_run_requires_valid_uuid(http):
     """POST /run with non-UUID path returns 422."""
-    r = await http.post(f"{APP_URL}/api/investigations/not-a-uuid/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/not-a-uuid/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 422
 
 
@@ -136,7 +142,10 @@ async def test_run_already_completed_investigation(http, db, investigation_id):
         "UPDATE investigations SET status='approved' WHERE investigation_id=$1",
         uuid.UUID(investigation_id),
     )
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 409, r.text
 
 
@@ -146,7 +155,10 @@ async def test_run_without_api_key_returns_503(http, investigation_id):
     This test is only meaningful when the key is absent in the app container."""
     if HAS_API_KEY:
         pytest.skip("ANTHROPIC_API_KEY is set in test env — 503 path not reachable")
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     if r.status_code == 200:
         pytest.skip("App container has ANTHROPIC_API_KEY configured — 503 path not reachable")
     assert r.status_code == 503, r.text
@@ -185,7 +197,10 @@ async def test_run_returns_stream_url(http, investigation_id):
     """POST /run response (when API key set) includes a stream_url field."""
     if not HAS_API_KEY:
         pytest.skip("ANTHROPIC_API_KEY required")
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert "stream_url" in body
@@ -246,7 +261,10 @@ async def test_investigation_handles_missing_api_key(http, db, investigation_id)
     if HAS_API_KEY:
         pytest.skip("ANTHROPIC_API_KEY is set in test env — failure path not applicable")
 
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     if r.status_code != 503:
         pytest.skip("App container has ANTHROPIC_API_KEY configured — failure path not applicable")
     assert r.status_code == 503  # 503 returned before task starts
@@ -325,7 +343,10 @@ async def test_ac1_agent_completes_investigation(http, db, investigation_id):
     AC1: The agent must successfully investigate an incident using real MCP calls.
     Investigation must leave in_progress and reach pending_review or failed.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200, r.text
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -340,7 +361,10 @@ async def test_ac2_data_quality_checked_before_conclusions(http, db, investigati
     """
     AC2: check_data_quality must appear in evidence_items before any telemetry tool.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -376,7 +400,10 @@ async def test_ac3_evidence_references_in_finding(http, db, investigation_id):
     """
     AC3: Final finding must reference at least one specific asset/tag from tool outputs.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -410,7 +437,10 @@ async def test_ac4_no_confidence_percentages_in_finding(http, db, investigation_
     """
     AC4: Finding must not contain percentage confidence claims (e.g., '83% confident').
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -460,7 +490,10 @@ async def test_ac5_stale_sensor_produces_uncertainty(http, db):
         assert cr.status_code == 200
         inv_id = cr.json()["investigation_id"]
 
-        rr = await client.post(f"{APP_URL}/api/investigations/{inv_id}/run")
+        rr = await client.post(
+            f"{APP_URL}/api/investigations/{inv_id}/run",
+            headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+        )
         assert rr.status_code == 200
 
     final_status = await _wait_for_status(http, inv_id, timeout_secs=120)
@@ -496,7 +529,10 @@ async def test_ac7_evidence_items_persist_after_investigation(http, db, investig
     """
     AC7: Evidence items must be recorded in the database with correct fields.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -536,7 +572,10 @@ async def test_ac7_investigation_detail_includes_evidence(http, investigation_id
     """
     AC7: GET /api/investigations/{id} must return evidence_items after run.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -554,7 +593,10 @@ async def test_ac8_sse_stream_delivers_events(http, investigation_id):
     """
     AC8: SSE stream must deliver tool_call and complete/error events during a run.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     received_events: list[dict] = []
@@ -583,7 +625,10 @@ async def test_ac9_human_approval_after_agent_run(http, db, investigation_id):
     """
     AC9: After agent flags for review, only human token can approve.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -617,7 +662,10 @@ async def test_ac10_no_scenario_labels_in_finding(http, db, investigation_id):
     """
     AC10: Final finding text must not contain evaluation scenario labels or fault types.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -646,7 +694,10 @@ async def test_ac10_no_scenario_labels_in_finding(http, db, investigation_id):
 @pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY required")
 async def test_agent_stores_model_name(http, db, investigation_id):
     """Agent must record the model name used in the investigations row."""
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)
@@ -670,7 +721,10 @@ async def test_flag_for_review_not_approved_by_agent(http, db, investigation_id)
     After the agent runs, the investigation status must be pending_review (not approved).
     The agent calls flag_for_review — it must NEVER reach approved autonomously.
     """
-    r = await http.post(f"{APP_URL}/api/investigations/{investigation_id}/run")
+    r = await http.post(
+        f"{APP_URL}/api/investigations/{investigation_id}/run",
+        headers={"Authorization": f"Bearer {MCP_TOKEN}"},
+    )
     assert r.status_code == 200
 
     final_status = await _wait_for_status(http, investigation_id, timeout_secs=120)

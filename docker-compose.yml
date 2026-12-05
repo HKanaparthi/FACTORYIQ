@@ -41,6 +41,7 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: ${MQTT_PORT:-1883}
       SIMULATOR_PORT: ${SIMULATOR_PORT:-8001}
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-sim-changeme}
     ports:
       - "4840:4840"
       - "8001:8001"
@@ -80,8 +81,9 @@ services:
       # Agent calls the app's own MCP server internally on the container's port
       AGENT_MCP_URL: http://localhost:${APP_PORT:-8000}/mcp/
       ALLOW_SCRIPTED_RUNNER: ${ALLOW_SCRIPTED_RUNNER:-false}
-      # Evaluation harness: simulator URL for fault injection
+      # Evaluation harness: simulator URL and auth token for fault injection
       SIMULATOR_URL: http://simulator:${SIMULATOR_PORT:-8001}
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-sim-changeme}
     ports:
       - "8080:8000"
     volumes:

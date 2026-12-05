@@ -20,8 +20,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, field_validator
 
 from fault_state import FaultState, ActiveFault
@@ -34,6 +33,23 @@ logging.basicConfig(
     format="%(asctime)s %(name)s %(levelname)s %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Auth — service-to-service bearer token
+# ---------------------------------------------------------------------------
+
+SIMULATOR_TOKEN: str = os.environ.get("SIMULATOR_TOKEN", "sim-changeme")
+_SIM_KNOWN_WEAK: frozenset[str] = frozenset({
+    "sim-changeme", "changeme", "secret", "password", "token", "",
+})
+
+
+def _require_simulator_token(authorization: str = Header(default="")) -> None:
+    """Reject any request whose Authorization header does not carry SIMULATOR_TOKEN."""
+    token = authorization.removeprefix("Bearer ").strip()
+    if token != SIMULATOR_TOKEN:
+        raise HTTPException(status_code=401, detail="Simulator token required")
+
 
 # Shared fault state — module-level so API handlers can access it
 _fault_state = FaultState()
@@ -80,27 +96,32 @@ class RemoveFaultRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if SIMULATOR_TOKEN in _SIM_KNOWN_WEAK:
+        logger.critical(
+            "SECURITY: SIMULATOR_TOKEN is set to the insecure default %r. "
+            "Set a strong random secret in .env before public deployment.",
+            SIMULATOR_TOKEN,
+        )
     logger.info("Simulator API ready")
     yield
     logger.info("Simulator API shutting down")
 
 
+# No CORS middleware: the simulator is called only server-to-server via httpx.
+# Browser clients should never reach this service directly.
 api = FastAPI(
     title="FactoryIQ Simulator",
     description="Fault injection API for the FactoryIQ industrial simulation",
     version="0.1.0",
     lifespan=lifespan,
 )
-api.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 @api.post("/inject-fault", status_code=200)
-async def inject_fault(req: InjectFaultRequest) -> dict:
+async def inject_fault(
+    req: InjectFaultRequest,
+    _: None = Depends(_require_simulator_token),
+) -> dict:
     import time
     fault = ActiveFault(
         fault_type=req.fault_type,
@@ -121,7 +142,10 @@ async def inject_fault(req: InjectFaultRequest) -> dict:
 
 
 @api.delete("/faults/{fault_id}", status_code=200)
-async def remove_fault(fault_id: str) -> dict:
+async def remove_fault(
+    fault_id: str,
+    _: None = Depends(_require_simulator_token),
+) -> dict:
     removed = await _fault_state.remove(fault_id)
     if not removed:
         raise HTTPException(status_code=404, detail=f"Fault {fault_id} not found")

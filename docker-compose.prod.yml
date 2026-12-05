@@ -1,0 +1,48 @@
+# docker-compose.prod.yml — production network-isolation overlay.
+#
+# Apply with:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Requires Docker Compose >= 2.17 for the `!reset` and `!override` sequence tags.
+#
+# Changes from docker-compose.yml (dev):
+#   * TimescaleDB port 5433 not published — reachable only on the Docker network.
+#   * Mosquitto port 1883 not published — reachable only on the Docker network.
+#   * Simulator ports 4840 (OPC-UA) and 8001 (fault API) not published.
+#   * App port binds to 127.0.0.1 only — nginx is the sole public entry point.
+#   * PRODUCTION_MODE=true — startup aborts if tokens are insecure defaults.
+#   * ALLOW_SCRIPTED_RUNNER=false — evaluation harness disabled in production.
+#   * TRUSTED_PROXY_IPS — set to the nginx container IP so XFF is only trusted
+#     from nginx (prevents direct clients spoofing X-Forwarded-For).
+#     Default: 172.18.0.0/16 covers the standard compose bridge subnet.
+#     Override if your Docker network uses a different subnet.
+#
+# All REPLACE_WITH_* values must be set in .env before running.
+
+services:
+
+  timescaledb:
+    # Remove the host-published port — DB is internal only.
+    ports: !reset []
+
+  mosquitto:
+    # Remove the host-published port — MQTT is internal only.
+    ports: !reset []
+
+  simulator:
+    # Remove host-published ports — simulator API and OPC-UA are internal only.
+    ports: !reset []
+    environment:
+      # SIMULATOR_TOKEN must be set to a strong secret in .env.
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN}
+
+  app:
+    ports: !override
+      - "127.0.0.1:8080:8000"
+    environment:
+      PRODUCTION_MODE: "true"
+      ALLOW_SCRIPTED_RUNNER: "false"
+      # Trust X-Forwarded-For only from nginx (127.0.0.1 on the same host,
+      # or the nginx container IP if running in the same compose project).
+      # Adjust to match your actual nginx IP if different.
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1}

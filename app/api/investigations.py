@@ -21,12 +21,19 @@ import os
 import uuid
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Header
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional
 
 from db import get_pool
+from api.security import (
+    HUMAN_TOKEN as _HUMAN_TOKEN,
+    limit_create_requests,
+    limit_review_requests,
+    require_bearer_token,
+    require_human_token,
+)
 
 # agent.runner imported lazily inside the endpoint to avoid circular imports
 # at module load time (agent depends on db which must be initialised first).
@@ -34,8 +41,6 @@ from db import get_pool
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/investigations", tags=["investigations"])
-
-HUMAN_TOKEN: str = os.environ.get("MCP_HUMAN_TOKEN", "human-changeme")
 
 # ---------------------------------------------------------------------------
 # In-process SSE event queues: investigation_id → asyncio.Queue
@@ -67,12 +72,6 @@ class ReviewProxyRequest(BaseModel):
     action: str  # "approve" or "reject"
     notes: Optional[str] = None
     password: str  # validated server-side against MCP_HUMAN_TOKEN
-
-
-def _require_human_token(authorization: str = "") -> None:
-    token = authorization.removeprefix("Bearer ").strip()
-    if token != HUMAN_TOKEN:
-        raise HTTPException(status_code=403, detail="Human session token required")
 
 
 async def _perform_review(
@@ -138,7 +137,10 @@ async def _perform_review(
 
 
 @router.post("")
-async def create_investigation(body: CreateInvestigationRequest):
+async def create_investigation(
+    body: CreateInvestigationRequest,
+    _rl: None = Depends(limit_create_requests),
+):
     """Create a new investigation. Returns investigation_id for use in MCP tool calls."""
     allowed = {"CONVEYOR-01", "PUMP-01", "MOTOR-01", "FILL-01"}
     if body.asset_id not in allowed:
@@ -303,13 +305,14 @@ async def approve_investigation(
     investigation_id: str,
     body: ApproveRejectRequest,
     authorization: str = Header(default=""),
+    _rl: None = Depends(limit_review_requests),
 ):
     """
     Approve a pending finding. Requires human session token (MCP_HUMAN_TOKEN).
     The AI agent does not have this token — it cannot approve its own findings.
     Atomically updates investigation status and records the decision in review_decisions.
     """
-    _require_human_token(authorization)
+    require_human_token(authorization)
 
     try:
         inv_uuid = uuid.UUID(investigation_id)
@@ -327,12 +330,13 @@ async def reject_investigation(
     investigation_id: str,
     body: ApproveRejectRequest,
     authorization: str = Header(default=""),
+    _rl: None = Depends(limit_review_requests),
 ):
     """
     Reject a pending finding. Requires human session token.
     Atomically updates investigation status and records the decision in review_decisions.
     """
-    _require_human_token(authorization)
+    require_human_token(authorization)
 
     try:
         inv_uuid = uuid.UUID(investigation_id)
@@ -353,6 +357,7 @@ async def reject_investigation(
 async def review_investigation_proxy(
     investigation_id: str,
     body: ReviewProxyRequest,
+    _rl: None = Depends(limit_review_requests),
 ):
     """
     Server-side proxy for approve/reject used by the browser frontend.
@@ -363,7 +368,7 @@ async def review_investigation_proxy(
     if body.action not in ("approve", "reject"):
         raise HTTPException(status_code=422, detail="action must be 'approve' or 'reject'")
 
-    if body.password != HUMAN_TOKEN:
+    if body.password != _HUMAN_TOKEN:
         raise HTTPException(status_code=403, detail="Invalid review password")
 
     try:
@@ -394,7 +399,7 @@ async def get_review_history(
     Notes are withheld from the standard GET /{id} response to prevent
     unauthenticated callers from reading them.
     """
-    _require_human_token(authorization)
+    require_human_token(authorization)
 
     try:
         inv_uuid = uuid.UUID(investigation_id)
@@ -440,9 +445,11 @@ async def get_review_history(
 async def run_investigation(
     investigation_id: str,
     background_tasks: BackgroundTasks,
+    _auth: None = Depends(require_bearer_token),
 ):
     """
     Trigger the AI investigation agent for an existing investigation.
+    Requires MCP_BEARER_TOKEN (Authorization: Bearer <token>).
     Returns immediately; the agent runs as a background task.
     Stream progress via GET /{investigation_id}/stream.
     """

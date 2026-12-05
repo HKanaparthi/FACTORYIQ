@@ -35,6 +35,9 @@ from db import get_pool
 logger = logging.getLogger(__name__)
 
 SIMULATOR_URL = os.environ.get("SIMULATOR_URL", "http://localhost:8001")
+_SIMULATOR_TOKEN: str = os.environ.get("SIMULATOR_TOKEN", "sim-changeme")
+# Auth header sent with every simulator request; value read once at import time.
+_SIM_AUTH: dict[str, str] = {"Authorization": f"Bearer {_SIMULATOR_TOKEN}"}
 
 
 async def _inject_fault(fault_config: dict) -> str | None:
@@ -51,7 +54,9 @@ async def _inject_fault(fault_config: dict) -> str | None:
         "duration_seconds": fault_config.get("duration_seconds", 300),
     }
     async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(f"{SIMULATOR_URL}/inject-fault", json=payload)
+        resp = await client.post(
+            f"{SIMULATOR_URL}/inject-fault", json=payload, headers=_SIM_AUTH
+        )
         resp.raise_for_status()
         body = resp.json()
         fault_id: str = body["fault_id"]
@@ -69,7 +74,9 @@ async def _clear_fault(fault_id: str) -> None:
     """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.delete(f"{SIMULATOR_URL}/faults/{fault_id}")
+            resp = await client.delete(
+                f"{SIMULATOR_URL}/faults/{fault_id}", headers=_SIM_AUTH
+            )
             if resp.status_code not in (200, 404):
                 logger.warning("Unexpected status %d clearing fault %s", resp.status_code, fault_id)
     except Exception as exc:

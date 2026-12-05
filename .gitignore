@@ -1,4 +1,5 @@
 .env
+!.env.production.example
 PROPOSAL.md
 __pycache__/
 *.py[cod]
