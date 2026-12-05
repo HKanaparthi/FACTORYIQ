@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
 import { ChevronDown, ChevronRight, Database } from 'lucide-react'
 import { useInvestigations, useInvestigation } from '../hooks/useInvestigations'
@@ -6,8 +6,23 @@ import { StatusBadge } from '../components/StatusBadge'
 import { TierBadge } from '../components/TierBadge'
 import { FindingReport } from '../components/FindingReport'
 
-function EvidenceRow({ item }: { item: NonNullable<ReturnType<typeof useInvestigation>['data']>['evidence_items'][0] }) {
-  const [expanded, setExpanded] = useState(false)
+function EvidenceRow({
+  item,
+  highlighted = false,
+}: {
+  item: NonNullable<ReturnType<typeof useInvestigation>['data']>['evidence_items'][0]
+  highlighted?: boolean
+}) {
+  const [expanded, setExpanded] = useState(highlighted)
+  const rowRef = useRef<HTMLDivElement>(null)
+
+  // When this row becomes the targeted citation, expand it and scroll into view.
+  useEffect(() => {
+    if (highlighted) {
+      setExpanded(true)
+      rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [highlighted])
 
   const TOOL_LABELS: Record<string, string> = {
     get_recent_events:    'Recent Events',
@@ -23,7 +38,12 @@ function EvidenceRow({ item }: { item: NonNullable<ReturnType<typeof useInvestig
     : null
 
   return (
-    <div className="border-b border-slate-800 last:border-0">
+    <div
+      ref={rowRef}
+      className={`border-b border-slate-800 last:border-0 ${
+        highlighted ? 'ring-1 ring-inset ring-amber-500/40 bg-amber-500/5' : ''
+      }`}
+    >
       <button
         onClick={() => setExpanded(!expanded)}
         className="flex w-full items-start gap-3 p-3 text-left hover:bg-slate-800/30"
@@ -95,6 +115,14 @@ export function EvidenceExplorer() {
   const [searchParams, setSearchParams] = useSearchParams()
   const preloadedId = searchParams.get('id')
   const [selectedId, setSelectedId] = useState<string | null>(preloadedId)
+  const targetSeq = searchParams.get('seq') ? parseInt(searchParams.get('seq')!, 10) : null
+
+  // Keep selectedId in sync when the URL ?id param changes (e.g. citation links from FindingReport).
+  useEffect(() => {
+    if (preloadedId && preloadedId !== selectedId) {
+      setSelectedId(preloadedId)
+    }
+  }, [preloadedId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const { data: listData, isLoading: listLoading } = useInvestigations()
   const { data: invData, isLoading: invLoading } = useInvestigation(selectedId)
@@ -206,7 +234,11 @@ export function EvidenceExplorer() {
               ) : (
                 <div className="rounded-lg border border-slate-800 bg-slate-900">
                   {invData.evidence_items.map((item) => (
-                    <EvidenceRow key={item.evidence_id} item={item} />
+                    <EvidenceRow
+                      key={item.evidence_id}
+                      item={item}
+                      highlighted={targetSeq !== null && item.sequence_num === targetSeq}
+                    />
                   ))}
                 </div>
               )}

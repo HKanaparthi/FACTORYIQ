@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Lightbulb,
   ShieldAlert,
@@ -10,7 +11,7 @@ import {
   ChevronRight,
   Terminal,
 } from 'lucide-react'
-import type { Investigation } from '../api/types'
+import type { EvidenceItem, Investigation } from '../api/types'
 import { StatusBadge } from './StatusBadge'
 import { TierBadge } from './TierBadge'
 
@@ -21,12 +22,39 @@ import { TierBadge } from './TierBadge'
 interface ParsedFinding {
   isScripted: boolean
   hypothesis: string
-  supporting: Array<{ text: string; tier: string | null }>
+  supporting: Array<{ text: string; tier: string | null; citeKey: string | null }>
   alternatives: string[]
   caveats: string[]
   nextActions: string[]
   notice: string
   raw: string
+}
+
+// Match [cite:tool_name:tag_name] at the end of a supporting-item text string.
+// tag_name may be empty (e.g. [cite:compare_baseline:]).
+const CITE_PATTERN = /\s*\[cite:([^\]]*)\]$/
+
+/**
+ * Resolve a cite key to its evidence record.
+ * Key format: "tool_name:tag_name" — tag_name may be empty.
+ * For query_telemetry, tag_name disambiguates the two calls.
+ */
+function findEvidenceForCite(
+  citeKey: string | null,
+  items: EvidenceItem[],
+): EvidenceItem | null {
+  if (!citeKey) return null
+  const colonIdx = citeKey.indexOf(':')
+  const toolName = colonIdx >= 0 ? citeKey.slice(0, colonIdx) : citeKey
+  const tagName  = colonIdx >= 0 ? citeKey.slice(colonIdx + 1) : ''
+  return (
+    items.find((item) => {
+      if (item.tool_name !== toolName) return false
+      if (!tagName) return true
+      const inputs = item.tool_inputs as Record<string, unknown> | null
+      return inputs?.tag_name === tagName
+    }) ?? null
+  )
 }
 
 function parseFinding(text: string): ParsedFinding {
@@ -77,17 +105,23 @@ function parseFinding(text: string): ParsedFinding {
     }
   }
 
-  // Parse supporting evidence items: "text: TIER_LABEL"
+  // Parse supporting evidence items: "text [cite:tool:tag]: TIER_LABEL"
   const supporting = sections.supporting
     .filter((l) => l.startsWith('-'))
     .map((l) => {
       const content = l.replace(/^-\s*/, '').trim()
       const tierPattern = /:\s*(CONFIRMED_OBSERVATION|STATISTICAL_SIGNAL|CORROBORATING_EVIDENCE|WEAK_SIGNAL|INSUFFICIENT_DATA)\s*$/
-      const match = content.match(tierPattern)
-      if (match) {
-        return { text: content.slice(0, match.index).trim(), tier: match[1] }
+      const tierMatch = content.match(tierPattern)
+      // Strip the tier suffix first, then extract the cite key from whatever remains.
+      const beforeTier = tierMatch ? content.slice(0, tierMatch.index).trim() : content
+      const citeMatch  = beforeTier.match(CITE_PATTERN)
+      const citeKey    = citeMatch ? citeMatch[1] : null
+      const cleanText  = citeMatch ? beforeTier.replace(CITE_PATTERN, '').trim() : beforeTier
+      return {
+        text:    cleanText,
+        tier:    tierMatch ? tierMatch[1] : null,
+        citeKey: citeKey,
       }
-      return { text: content, tier: null }
     })
 
   const listify = (key: keyof typeof sections) =>
@@ -192,7 +226,7 @@ export function FindingReport({ investigation, compact = false }: Props) {
             <Section icon={ShieldAlert} title="Supporting Observations" color="text-blue-400">
               <div className="space-y-2">
                 {parsed.supporting.map((item, i) => {
-                  const evidenceItem = investigation.evidence_items[i]
+                  const evidenceItem = findEvidenceForCite(item.citeKey, investigation.evidence_items)
                   return (
                     <div key={i} className="flex items-start gap-2">
                       <span className="mt-0.5 text-slate-600">•</span>
@@ -203,7 +237,13 @@ export function FindingReport({ investigation, compact = false }: Props) {
                         )}
                         {evidenceItem && (
                           <div className="mt-0.5 text-xs text-slate-600">
-                            Evidence #{evidenceItem.sequence_num} · {evidenceItem.tool_name} ·{' '}
+                            <Link
+                              to={`/evidence?id=${investigation.investigation_id}&seq=${evidenceItem.sequence_num}`}
+                              className="hover:text-amber-400 transition-colors"
+                            >
+                              Evidence #{evidenceItem.sequence_num} · {evidenceItem.tool_name}
+                            </Link>
+                            {' · '}
                             {new Date(evidenceItem.recorded_at).toLocaleTimeString()}
                           </div>
                         )}

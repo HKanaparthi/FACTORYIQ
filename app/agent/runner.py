@@ -353,7 +353,9 @@ def _build_scripted_finding(asset_id: str, tool_results: dict[str, Any]) -> tupl
     pressure_desc, pressure_tier = _analyze_tag_telemetry("Pressure_bar", pressure_result)
     flow_desc,     flow_tier     = _analyze_tag_telemetry(flow_tag, flow_result)
 
-    anomaly = pressure_tier == "STATISTICAL_SIGNAL" or alarm_count > 3
+    baseline_tier    = baseline_data.get("evidence_tier", "")
+    baseline_anomaly = baseline_tier == "STATISTICAL_SIGNAL"
+    anomaly = pressure_tier == "STATISTICAL_SIGNAL" or alarm_count > 3 or baseline_anomaly
 
     if anomaly and "low-pressure" in pressure_desc:
         hypothesis = (
@@ -371,6 +373,22 @@ def _build_scripted_finding(asset_id: str, tool_results: dict[str, Any]) -> tupl
             f"{asset_id} has generated {alarm_count} recent alarm events. "
             f"Current telemetry may indicate a developing fault. Human inspection recommended."
         )
+    elif baseline_anomaly:
+        # compare_baseline shows a statistical deviation over its full comparison
+        # window even though the most recent 5-minute readings look normal.
+        # This pattern is consistent with a transient fault that has partially
+        # recovered: the fault period is captured in the longer window, the
+        # recovery is captured in the shorter window.
+        _z   = baseline_data.get("z_score", 0.0)
+        _win = baseline_data.get("window_minutes", 60)
+        hypothesis = (
+            f"{asset_id} current readings appear within normal range, but the "
+            f"{_win}-minute comparison window shows a significant statistical "
+            f"deviation from the 7-day baseline (z-score={_z:.2f}). "
+            f"A transient fault may have occurred and partially recovered during "
+            f"the comparison window. Human review is recommended before concluding "
+            f"normal operation."
+        )
     else:
         hypothesis = (
             f"{asset_id} telemetry in the query window does not show clear anomalies. "
@@ -381,21 +399,42 @@ def _build_scripted_finding(asset_id: str, tool_results: dict[str, Any]) -> tupl
     evidence_tiers: list[str] = []
 
     if pressure_result:
-        supporting.append(f"{pressure_desc}: {pressure_tier}")
+        supporting.append(
+            f"{pressure_desc} [cite:query_telemetry:Pressure_bar]: {pressure_tier}"
+        )
         evidence_tiers.append(pressure_tier)
 
     if flow_result:
-        supporting.append(f"{flow_desc}: {flow_tier}")
+        supporting.append(
+            f"{flow_desc} [cite:query_telemetry:{flow_tag}]: {flow_tier}"
+        )
         evidence_tiers.append(flow_tier)
+
+    if baseline_ok:
+        _bsln_tier = baseline_data.get("evidence_tier", "WEAK_SIGNAL")
+        _z   = baseline_data.get("z_score", 0.0)
+        _win = baseline_data.get("window_minutes", 60)
+        _bm  = baseline_data.get("baseline_mean", 0.0)
+        _cm  = baseline_data.get("current_mean", 0.0)
+        supporting.append(
+            f"compare_baseline ({_win}-min window, latest equipment status vs 7-day baseline): "
+            f"z-score={_z:.2f}, current_mean={_cm:.4f} vs baseline_mean={_bm:.4f} "
+            f"[cite:compare_baseline:]: {_bsln_tier}"
+        )
+        evidence_tiers.append(_bsln_tier)
 
     if alarm_count > 0:
         alarm_tier = "CORROBORATING_EVIDENCE" if anomaly else "WEAK_SIGNAL"
-        supporting.append(f"{alarm_count} recent events found in event log for {asset_id}: {alarm_tier}")
+        supporting.append(
+            f"{alarm_count} recent events found in event log for {asset_id} "
+            f"[cite:get_recent_events:]: {alarm_tier}"
+        )
         evidence_tiers.append(alarm_tier)
 
     if docs_count > 0:
         supporting.append(
-            f"Equipment documentation corpus returned {docs_count} relevant document(s): CORROBORATING_EVIDENCE"
+            f"Equipment documentation corpus returned {docs_count} relevant document(s) "
+            f"[cite:query_equipment_docs:]: CORROBORATING_EVIDENCE"
         )
         evidence_tiers.append("CORROBORATING_EVIDENCE")
 
@@ -420,12 +459,27 @@ def _build_scripted_finding(asset_id: str, tool_results: dict[str, Any]) -> tupl
     else:
         quality_note = "Tag quality data unavailable — findings reliability uncertain."
 
-    baseline_note = (
-        "Baseline comparison returned INSUFFICIENT_DATA. "
-        "Run 'docker compose --profile seed run seed' to enable statistical deviation analysis."
-        if not baseline_ok
-        else "Baseline comparison performed. See evidence items for deviation details."
-    )
+    if not baseline_ok:
+        baseline_note = (
+            "Baseline comparison returned INSUFFICIENT_DATA. "
+            "Run 'docker compose --profile seed run seed' to enable statistical deviation analysis."
+        )
+    elif baseline_anomaly:
+        _z   = baseline_data.get("z_score", 0.0)
+        _bm  = baseline_data.get("baseline_mean", 0.0)
+        _cm  = baseline_data.get("current_mean", 0.0)
+        _win = baseline_data.get("window_minutes", 60)
+        baseline_note = (
+            f"Baseline comparison detected a statistical deviation: "
+            f"z-score={_z:.2f} (current_mean={_cm:.4f} vs baseline_mean={_bm:.4f}) "
+            f"over the {_win}-minute comparison window. "
+            f"This window may include an earlier fault period that has since recovered; "
+            f"the latest readings may show a different trend. "
+            f"The statistical signal is real and must not be dismissed solely because "
+            f"the most recent readings appear normal."
+        )
+    else:
+        baseline_note = "Baseline comparison performed. See evidence items for deviation details."
 
     next_actions = ["Human reviewer should inspect the Evidence Explorer for actual sensor readings."]
     if anomaly:

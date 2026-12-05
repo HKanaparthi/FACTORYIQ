@@ -102,6 +102,59 @@ def _quality_tier(rows: list[dict]) -> str:
     return "INSUFFICIENT_DATA"
 
 
+async def _fetch_telemetry_rows(
+    conn_or_pool: Any,
+    asset_id: str,
+    tag_name: str,
+    start: datetime,
+    end: datetime,
+    limit: int,
+) -> list:
+    """
+    Execute the query_telemetry SELECT with the production source filter.
+    Accepts either an asyncpg Pool (production) or a bare Connection (tests),
+    so integration tests can pass an open transaction connection and see
+    uncommitted fixture rows while still running the exact production SQL.
+    """
+    return await conn_or_pool.fetch(
+        """
+        SELECT timestamp, value, opc_quality_code, opc_quality_label, unit, source
+        FROM telemetry
+        WHERE asset_id = $1 AND tag_name = $2
+          AND timestamp >= $3 AND timestamp <= $4
+          AND source != 'SEED_BASELINE'
+        ORDER BY timestamp ASC
+        LIMIT $5
+        """,
+        asset_id, tag_name, start, end, limit,
+    )
+
+
+async def _fetch_current_telemetry_stats(
+    conn_or_pool: Any,
+    asset_id: str,
+    tag_name: str,
+    current_start: datetime,
+    now: datetime,
+) -> Any:
+    """
+    Execute the compare_baseline current-window aggregate with the production
+    source filter.  Same conn-or-pool injection contract as _fetch_telemetry_rows.
+    """
+    return await conn_or_pool.fetchrow(
+        """
+        SELECT COUNT(*) AS cnt, AVG(value) AS mean,
+               MIN(value) AS min_val, MAX(value) AS max_val
+        FROM telemetry
+        WHERE asset_id = $1 AND tag_name = $2
+          AND timestamp >= $3 AND timestamp <= $4
+          AND opc_quality_label = 'Good'
+          AND source != 'SEED_BASELINE'
+        """,
+        asset_id, tag_name, current_start, now,
+    )
+
+
 async def _log_evidence(
     investigation_id: str,
     tool_name: str,
@@ -224,18 +277,7 @@ async def query_telemetry(
     limit = max(1, min(limit, 1000))
 
     try:
-        pool = get_pool()
-        rows = await pool.fetch(
-            """
-            SELECT timestamp, value, opc_quality_code, opc_quality_label, unit, source
-            FROM telemetry
-            WHERE asset_id = $1 AND tag_name = $2
-              AND timestamp >= $3 AND timestamp <= $4
-            ORDER BY timestamp ASC
-            LIMIT $5
-            """,
-            asset_id, tag_name, start, end, limit,
-        )
+        rows = await _fetch_telemetry_rows(get_pool(), asset_id, tag_name, start, end, limit)
     except Exception:
         logger.exception("DB error in query_telemetry")
         return _err("Database query failed")
@@ -494,18 +536,8 @@ async def compare_baseline(
         baseline_mean: float = float(baseline_stats["mean"])
         baseline_stddev: float = float(baseline_stats["stddev"] or 0.001)
 
-        # Current window stats (all quality codes — quality is reported separately)
-        current_stats = await pool.fetchrow(
-            """
-            SELECT COUNT(*) AS cnt, AVG(value) AS mean,
-                   MIN(value) AS min_val, MAX(value) AS max_val
-            FROM telemetry
-            WHERE asset_id = $1 AND tag_name = $2
-              AND timestamp >= $3 AND timestamp <= $4
-              AND opc_quality_label = 'Good'
-            """,
-            asset_id, tag_name, current_start, now,
-        )
+        # Current window stats — live telemetry only (excludes SEED_BASELINE).
+        current_stats = await _fetch_current_telemetry_stats(pool, asset_id, tag_name, current_start, now)
 
         current_count = current_stats["cnt"] or 0
         if current_count == 0:
