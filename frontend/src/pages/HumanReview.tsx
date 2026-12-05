@@ -13,7 +13,11 @@ export function HumanReview() {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [notes, setNotes] = useState('')
-  const [lastResult, setLastResult] = useState<{ action: string; status: string } | null>(null)
+  const [lastResult, setLastResult] = useState<{
+    action: string
+    status: string
+    reviewedAt?: string
+  } | null>(null)
   const [showAll, setShowAll] = useState(false)
 
   const { data: listData } = useInvestigations('pending_review')
@@ -45,7 +49,7 @@ export function HumanReview() {
         notes,
         password,
       })
-      setLastResult({ action, status: result.status })
+      setLastResult({ action, status: result.status, reviewedAt: result.reviewed_at })
       setPassword('')
     } catch {
       // error shown via reviewMutation.error
@@ -292,7 +296,12 @@ export function HumanReview() {
                   <div className="text-sm font-medium capitalize">
                     Investigation {lastResult.status}
                   </div>
-                  <div className="text-xs opacity-70">Review complete</div>
+                  <div className="text-xs opacity-70">
+                    Review complete
+                    {lastResult.reviewedAt
+                      ? ` · ${new Date(lastResult.reviewedAt).toLocaleString()}`
+                      : ''}
+                  </div>
                 </div>
               </div>
             )}
@@ -311,7 +320,16 @@ export function HumanReview() {
                 <div className="mb-2 text-sm text-slate-400">
                   This investigation has already been reviewed.
                 </div>
-                <StatusBadge status={invData.status} size="md" />
+                <div className="flex flex-wrap items-center gap-3">
+                  <StatusBadge status={invData.status} size="md" />
+                  {invData.review_decision && (
+                    <span className="text-xs text-slate-500">
+                      {invData.review_decision.decision === 'approved' ? 'Approved' : 'Rejected'}
+                      {' at '}
+                      {new Date(invData.review_decision.reviewed_at).toLocaleString()}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
           </div>

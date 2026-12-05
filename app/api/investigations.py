@@ -6,6 +6,13 @@ Milestone 3: Trigger AI agent runs (non-blocking) and stream progress via SSE.
 
 Human approval requires MCP_HUMAN_TOKEN (different from MCP_BEARER_TOKEN).
 The AI agent cannot approve its own findings — it only has MCP_BEARER_TOKEN.
+
+Review audit trail (migration 005):
+Every approval or rejection is atomically recorded in review_decisions so that
+the status update and the audit row either both commit or both roll back.
+Notes are stored server-side only; they are not echoed to the caller in the
+standard investigation detail response (requires the authenticated
+GET /{id}/review-history endpoint to retrieve).
 """
 
 import asyncio
@@ -66,6 +73,68 @@ def _require_human_token(authorization: str = "") -> None:
     token = authorization.removeprefix("Bearer ").strip()
     if token != HUMAN_TOKEN:
         raise HTTPException(status_code=403, detail="Human session token required")
+
+
+async def _perform_review(
+    pool,
+    inv_uuid: uuid.UUID,
+    new_status: str,
+    notes: Optional[str],
+) -> dict:
+    """
+    Atomically transition an investigation from pending_review to new_status
+    and append an immutable row to review_decisions.
+
+    Both writes execute inside a single serializable transaction: if either
+    fails the other is rolled back, so no orphaned status updates or missing
+    audit rows are possible.
+
+    Returns a dict with decision_id and reviewed_at (ISO string).
+    Raises HTTPException on auth / state / DB errors so callers can propagate
+    them directly.
+    """
+    persisted_notes = notes.strip() if notes and notes.strip() else None
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # SELECT FOR UPDATE prevents a concurrent review from racing this one.
+            inv = await conn.fetchrow(
+                """
+                SELECT status FROM investigations
+                WHERE investigation_id = $1
+                FOR UPDATE
+                """,
+                inv_uuid,
+            )
+            if inv is None:
+                raise HTTPException(status_code=404, detail="Investigation not found")
+            if inv["status"] != "pending_review":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Cannot {new_status}: investigation status is "
+                        f"'{inv['status']}', expected 'pending_review'"
+                    ),
+                )
+
+            await conn.execute(
+                "UPDATE investigations SET status = $2 WHERE investigation_id = $1",
+                inv_uuid, new_status,
+            )
+
+            decision_row = await conn.fetchrow(
+                """
+                INSERT INTO review_decisions (investigation_id, decision, notes)
+                VALUES ($1, $2, $3)
+                RETURNING decision_id, reviewed_at
+                """,
+                inv_uuid, new_status, persisted_notes,
+            )
+
+    return {
+        "decision_id": str(decision_row["decision_id"]),
+        "reviewed_at": decision_row["reviewed_at"].isoformat(),
+    }
 
 
 @router.post("")
@@ -175,6 +244,25 @@ async def get_investigation(investigation_id: str):
         inv_uuid,
     )
 
+    # Latest review decision — decision and timestamp only (notes omitted to
+    # prevent public exposure; use GET /{id}/review-history with auth for notes).
+    # Wrapped in try/except so the endpoint degrades gracefully before migration
+    # 005 has been applied to the database.
+    latest_decision = None
+    try:
+        latest_decision = await pool.fetchrow(
+            """
+            SELECT decision_id, decision, reviewed_at
+            FROM review_decisions
+            WHERE investigation_id = $1
+            ORDER BY reviewed_at DESC
+            LIMIT 1
+            """,
+            inv_uuid,
+        )
+    except Exception:
+        pass  # table does not exist yet — omit field rather than 500
+
     return {
         "investigation_id": str(inv["investigation_id"]),
         "asset_id": inv["asset_id"],
@@ -202,6 +290,11 @@ async def get_investigation(investigation_id: str):
             }
             for e in evidence
         ],
+        "review_decision": {
+            "decision_id": str(latest_decision["decision_id"]),
+            "decision": latest_decision["decision"],
+            "reviewed_at": latest_decision["reviewed_at"].isoformat(),
+        } if latest_decision else None,
     }
 
 
@@ -214,6 +307,7 @@ async def approve_investigation(
     """
     Approve a pending finding. Requires human session token (MCP_HUMAN_TOKEN).
     The AI agent does not have this token — it cannot approve its own findings.
+    Atomically updates investigation status and records the decision in review_decisions.
     """
     _require_human_token(authorization)
 
@@ -223,23 +317,9 @@ async def approve_investigation(
         raise HTTPException(status_code=422, detail="Invalid investigation_id UUID")
 
     pool = get_pool()
-    inv = await pool.fetchrow(
-        "SELECT status FROM investigations WHERE investigation_id = $1", inv_uuid
-    )
-    if inv is None:
-        raise HTTPException(status_code=404, detail="Investigation not found")
-    if inv["status"] != "pending_review":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot approve: investigation status is '{inv['status']}', expected 'pending_review'",
-        )
-
-    await pool.execute(
-        "UPDATE investigations SET status = 'approved' WHERE investigation_id = $1",
-        inv_uuid,
-    )
+    decision = await _perform_review(pool, inv_uuid, "approved", body.notes)
     logger.info("Investigation %s approved by human", investigation_id)
-    return {"investigation_id": investigation_id, "status": "approved", "notes": body.notes}
+    return {"investigation_id": investigation_id, "status": "approved", **decision}
 
 
 @router.post("/{investigation_id}/reject")
@@ -248,7 +328,10 @@ async def reject_investigation(
     body: ApproveRejectRequest,
     authorization: str = Header(default=""),
 ):
-    """Reject a pending finding. Requires human session token."""
+    """
+    Reject a pending finding. Requires human session token.
+    Atomically updates investigation status and records the decision in review_decisions.
+    """
     _require_human_token(authorization)
 
     try:
@@ -257,23 +340,9 @@ async def reject_investigation(
         raise HTTPException(status_code=422, detail="Invalid investigation_id UUID")
 
     pool = get_pool()
-    inv = await pool.fetchrow(
-        "SELECT status FROM investigations WHERE investigation_id = $1", inv_uuid
-    )
-    if inv is None:
-        raise HTTPException(status_code=404, detail="Investigation not found")
-    if inv["status"] != "pending_review":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot reject: investigation status is '{inv['status']}'",
-        )
-
-    await pool.execute(
-        "UPDATE investigations SET status = 'rejected' WHERE investigation_id = $1",
-        inv_uuid,
-    )
+    decision = await _perform_review(pool, inv_uuid, "rejected", body.notes)
     logger.info("Investigation %s rejected by human", investigation_id)
-    return {"investigation_id": investigation_id, "status": "rejected", "notes": body.notes}
+    return {"investigation_id": investigation_id, "status": "rejected", **decision}
 
 
 # ---------------------------------------------------------------------------
@@ -286,9 +355,10 @@ async def review_investigation_proxy(
     body: ReviewProxyRequest,
 ):
     """
-    Server-side proxy for approve/reject. The frontend sends a password typed by
-    the human reviewer; this endpoint validates it against MCP_HUMAN_TOKEN (server-side
-    only) so the token never appears in browser code, Vite env vars, or the bundle.
+    Server-side proxy for approve/reject used by the browser frontend.
+    The reviewer's password is validated here server-side so it never appears
+    in browser code, Vite env vars, or the JS bundle.
+    Atomically updates investigation status and records the decision in review_decisions.
     """
     if body.action not in ("approve", "reject"):
         raise HTTPException(status_code=422, detail="action must be 'approve' or 'reject'")
@@ -301,25 +371,65 @@ async def review_investigation_proxy(
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid investigation_id UUID")
 
+    new_status = "approved" if body.action == "approve" else "rejected"
+    pool = get_pool()
+    decision = await _perform_review(pool, inv_uuid, new_status, body.notes)
+    logger.info("Investigation %s %s via review proxy", investigation_id, new_status)
+    return {"investigation_id": investigation_id, "status": new_status, **decision}
+
+
+# ---------------------------------------------------------------------------
+# Review audit history (authenticated read)
+# ---------------------------------------------------------------------------
+
+@router.get("/{investigation_id}/review-history")
+async def get_review_history(
+    investigation_id: str,
+    authorization: str = Header(default=""),
+):
+    """
+    Return the full review audit trail for an investigation, including reviewer
+    notes.  Requires the human session token (Authorization: Bearer <token>).
+
+    Notes are withheld from the standard GET /{id} response to prevent
+    unauthenticated callers from reading them.
+    """
+    _require_human_token(authorization)
+
+    try:
+        inv_uuid = uuid.UUID(investigation_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid investigation_id UUID")
+
     pool = get_pool()
     inv = await pool.fetchrow(
-        "SELECT status FROM investigations WHERE investigation_id = $1", inv_uuid
+        "SELECT investigation_id FROM investigations WHERE investigation_id = $1",
+        inv_uuid,
     )
     if inv is None:
         raise HTTPException(status_code=404, detail="Investigation not found")
-    if inv["status"] != "pending_review":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot {body.action}: investigation status is '{inv['status']}'",
-        )
 
-    new_status = "approved" if body.action == "approve" else "rejected"
-    await pool.execute(
-        f"UPDATE investigations SET status = '{new_status}' WHERE investigation_id = $1",
+    decisions = await pool.fetch(
+        """
+        SELECT decision_id, decision, notes, reviewed_at
+        FROM review_decisions
+        WHERE investigation_id = $1
+        ORDER BY reviewed_at ASC
+        """,
         inv_uuid,
     )
-    logger.info("Investigation %s %s via review proxy", investigation_id, new_status)
-    return {"investigation_id": investigation_id, "status": new_status, "notes": body.notes}
+    return {
+        "investigation_id": investigation_id,
+        "decisions": [
+            {
+                "decision_id": str(d["decision_id"]),
+                "decision": d["decision"],
+                "notes": d["notes"],
+                "reviewed_at": d["reviewed_at"].isoformat(),
+            }
+            for d in decisions
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------

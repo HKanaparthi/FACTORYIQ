@@ -273,6 +273,7 @@ export const DEMO_PUMP01_INVESTIGATION: Investigation = {
       citation_text: 'FactoryIQ-Corpus/pump-maintenance-sec4 [illustrative]; FactoryIQ-Corpus/pump-fault-guide [illustrative]',
     },
   ],
+  review_decision: null,
 }
 
 // MOTOR-01 investigation — nominal, approved
@@ -302,6 +303,7 @@ export const DEMO_MOTOR01_INVESTIGATION: Investigation = {
     { evidence_id: 'fffe0014-0000-4000-8000-000000000014', sequence_num: 5, tool_name: 'compare_baseline',     tool_inputs: { asset_id: 'MOTOR-01', tag_name: 'Temperature_degC', window_minutes: 60 }, tool_output: { success: true, data: { asset_id: 'MOTOR-01', tag_name: 'Temperature_degC', baseline_available: false, baseline_row_count: 0, evidence_tier: 'INSUFFICIENT_DATA', message: 'Insufficient baseline data (0 rows).' }, error: null }, evidence_tier: 'INSUFFICIENT_DATA', recorded_at: '2026-11-22T15:30:41Z', citation_text: null },
     { evidence_id: 'fffe0015-0000-4000-8000-000000000015', sequence_num: 6, tool_name: 'query_equipment_docs', tool_inputs: { query_text: 'MOTOR-01 Temperature_degC anomaly fault' }, tool_output: { success: true, data: { count: 1, documents: [{ title: 'Electric Motor Maintenance Manual', source_ref: 'FactoryIQ-Corpus/motor-manual [illustrative]', is_illustrative: true }] }, error: null }, evidence_tier: 'CORROBORATING_EVIDENCE', recorded_at: '2026-11-22T15:30:47Z', citation_text: 'FactoryIQ-Corpus/motor-manual [illustrative]' },
   ],
+  review_decision: { decision_id: 'fffe0100-0000-4000-8000-000000000100', decision: 'approved', reviewed_at: '2026-11-22T15:36:00Z' },
 }
 
 // CONVEYOR-01 investigation — nominal, approved (brief evidence)
@@ -324,6 +326,7 @@ export const DEMO_CONV01_INVESTIGATION: Investigation = {
     { evidence_id: 'fffe0021-0000-4000-8000-000000000021', sequence_num: 2, tool_name: 'check_data_quality', tool_inputs: { asset_id: 'CONVEYOR-01' }, tool_output: { success: true, data: { overall_issues: [], evidence_tier: 'CONFIRMED_OBSERVATION' }, error: null }, evidence_tier: 'CONFIRMED_OBSERVATION', recorded_at: '2026-11-22T14:10:17Z', citation_text: '0 quality issues for CONVEYOR-01' },
     { evidence_id: 'fffe0022-0000-4000-8000-000000000022', sequence_num: 3, tool_name: 'query_telemetry', tool_inputs: { asset_id: 'CONVEYOR-01', tag_name: 'Speed_mps' }, tool_output: { success: true, data: { count: 10 } }, evidence_tier: 'CONFIRMED_OBSERVATION', recorded_at: '2026-11-22T14:10:24Z', citation_text: '10 readings for CONVEYOR-01/Speed_mps' },
   ],
+  review_decision: { decision_id: 'fffe0101-0000-4000-8000-000000000101', decision: 'approved', reviewed_at: '2026-11-22T14:16:00Z' },
 }
 
 // Summary list (used by useInvestigations)

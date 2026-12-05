@@ -156,9 +156,14 @@ export function useReviewInvestigation() {
         if (investigationId === DEMO_INVESTIGATION_ID || investigationId === DEMO_PUMP01_INV_ID) {
           demoStore.phase = status
         }
-        return Promise.resolve({ investigation_id: investigationId, status })
+        return Promise.resolve({
+          investigation_id: investigationId,
+          status,
+          decision_id: '',
+          reviewed_at: new Date().toISOString(),
+        })
       }
-      return api.post<{ investigation_id: string; status: string; notes?: string }>(
+      return api.post<{ investigation_id: string; status: string; decision_id: string; reviewed_at: string }>(
         `/api/investigations/${investigationId}/review`,
         { action, notes: _notes, password: _password },
       )

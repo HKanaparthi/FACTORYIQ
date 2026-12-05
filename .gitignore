@@ -14,3 +14,10 @@ build/
 .mypy_cache/
 htmlcov/
 .coverage
+
+# Database dumps and local backups
+*.dump
+*.pgdump
+*.sql.gz
+*.backup
+*.bak

@@ -93,6 +93,14 @@ export interface EvidenceItem {
   citation_text: string | null
 }
 
+/** Latest review decision returned by GET /investigations/{id}.
+ *  Notes are intentionally absent; use GET /review-history (requires auth). */
+export interface ReviewDecision {
+  decision_id: string
+  decision: 'approved' | 'rejected'
+  reviewed_at: string
+}
+
 export type EvidenceTier =
   | 'CONFIRMED_OBSERVATION'
   | 'STATISTICAL_SIGNAL'
@@ -115,6 +123,8 @@ export interface Investigation {
   agent_error: string | null
   agent_tool_calls: number | null
   evidence_items: EvidenceItem[]
+  /** Latest review decision (decision + timestamp only; notes require auth). */
+  review_decision: ReviewDecision | null
 }
 
 // ---------------------------------------------------------------------------
