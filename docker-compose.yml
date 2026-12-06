@@ -84,6 +84,8 @@ services:
       # Evaluation harness: simulator URL and auth token for fault injection
       SIMULATOR_URL: http://simulator:${SIMULATOR_PORT:-8001}
       SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-sim-changeme}
+      # Demo run token — validated server-side; never exposed in the JS bundle
+      DEMO_RUN_TOKEN: ${DEMO_RUN_TOKEN:-demo-changeme}
     ports:
       - "8080:8000"
     volumes:

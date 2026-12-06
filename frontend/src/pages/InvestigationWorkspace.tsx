@@ -9,10 +9,12 @@ import {
   AlertCircle,
   ChevronDown,
   Loader2,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 import {
   useCreateInvestigation,
-  useScriptedRun,
+  useDemoRun,
   useInvestigation,
 } from '../hooks/useInvestigations'
 import { useSSE } from '../hooks/useSSE'
@@ -193,8 +195,12 @@ export function InvestigationWorkspace() {
     preloadedId ? 'created' : 'idle',
   )
 
+  const [demoPassword, setDemoPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [demoError, setDemoError] = useState<string | null>(null)
+
   const createInv = useCreateInvestigation()
-  const scriptedRun = useScriptedRun()
+  const demoRun = useDemoRun()
   const { data: invData, refetch: refetchInv } = useInvestigation(activeInvId)
   const { events, connected, done: sseDone, connect, disconnect } = useSSE(null)
 
@@ -220,15 +226,32 @@ export function InvestigationWorkspace() {
 
   const handleRun = async () => {
     if (!activeInvId) return
-    setPhase('running')
-    connect(activeInvId)
-    await scriptedRun.mutateAsync(activeInvId)
+    setDemoError(null)
+    try {
+      setPhase('running')
+      connect(activeInvId)
+      await demoRun.mutateAsync({ investigationId: activeInvId, password: demoPassword })
+    } catch (err: unknown) {
+      disconnect()
+      setPhase('created')
+      const status = err && typeof err === 'object' && 'status' in err ? (err as { status: number }).status : 0
+      if (status === 403) {
+        setDemoPassword('')
+        setDemoError('Incorrect demo password. Please try again.')
+      } else if (status === 409) {
+        setDemoError('A demo run is already in progress. Please wait.')
+      } else {
+        setDemoError('Failed to start demo run. Please try again.')
+      }
+    }
   }
 
   const handleReset = () => {
     disconnect()
     setActiveInvId(null)
     setPhase('idle')
+    setDemoPassword('')
+    setDemoError(null)
     if (DEMO_MODE) demoStore.reset()
   }
 
@@ -307,15 +330,44 @@ export function InvestigationWorkspace() {
                   </div>
                 </div>
               )}
+
+              {!DEMO_MODE && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-400">
+                    Demo password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={demoPassword}
+                      onChange={(e) => { setDemoPassword(e.target.value); setDemoError(null) }}
+                      placeholder="Enter demo password"
+                      className="w-full rounded border border-slate-700 bg-slate-800 py-2 pl-3 pr-9 text-sm text-slate-200 placeholder-slate-600 focus:border-blue-500/50 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-400"
+                      tabIndex={-1}
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  {demoError && (
+                    <p className="mt-1 text-xs text-red-400">{demoError}</p>
+                  )}
+                </div>
+              )}
+
               <button
                 onClick={handleRun}
-                disabled={scriptedRun.isPending || invData?.status !== 'in_progress'}
+                disabled={demoRun.isPending || invData?.status !== 'in_progress' || (!DEMO_MODE && !demoPassword)}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 py-2.5 text-sm font-medium text-blue-400 hover:bg-blue-500/20 disabled:opacity-50"
               >
-                {scriptedRun.isPending ? (
+                {demoRun.isPending ? (
                   <><Loader2 className="h-4 w-4 animate-spin" /> Starting…</>
                 ) : (
-                  'Run Scripted Agent'
+                  'Run Demo Agent'
                 )}
               </button>
               <button onClick={handleReset} className="w-full py-1.5 text-xs text-slate-600 hover:text-slate-400">

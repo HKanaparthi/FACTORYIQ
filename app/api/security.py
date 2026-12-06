@@ -49,9 +49,10 @@ logger = logging.getLogger(__name__)
 BEARER_TOKEN: str    = os.environ.get("MCP_BEARER_TOKEN", "changeme")
 HUMAN_TOKEN: str     = os.environ.get("MCP_HUMAN_TOKEN",  "human-changeme")
 SIMULATOR_TOKEN: str = os.environ.get("SIMULATOR_TOKEN",  "sim-changeme")
+DEMO_RUN_TOKEN: str  = os.environ.get("DEMO_RUN_TOKEN",   "demo-changeme")
 
 _KNOWN_WEAK: frozenset[str] = frozenset({
-    "changeme", "human-changeme", "sim-changeme",
+    "changeme", "human-changeme", "sim-changeme", "demo-changeme",
     "secret", "password", "token", "",
 })
 
@@ -97,6 +98,12 @@ def warn_insecure_defaults() -> None:
             "Set a strong random secret in .env before public deployment.",
             SIMULATOR_TOKEN,
         )
+    if DEMO_RUN_TOKEN in _KNOWN_WEAK:
+        logger.critical(
+            "SECURITY: DEMO_RUN_TOKEN is set to the insecure default %r. "
+            "Set a strong random secret in .env before public deployment.",
+            DEMO_RUN_TOKEN,
+        )
 
 
 def validate_production_config() -> None:
@@ -123,6 +130,10 @@ def validate_production_config() -> None:
     if SIMULATOR_TOKEN in _KNOWN_WEAK:
         errors.append(
             f"SIMULATOR_TOKEN is set to insecure default {SIMULATOR_TOKEN!r}"
+        )
+    if DEMO_RUN_TOKEN in _KNOWN_WEAK:
+        errors.append(
+            f"DEMO_RUN_TOKEN is set to insecure default {DEMO_RUN_TOKEN!r}"
         )
 
     allowed_origins = os.environ.get("ALLOWED_ORIGINS", "*").strip()
@@ -231,9 +242,12 @@ def _make_rate_limit_dep(limiter: _SlidingWindow):
 # Defaults sized for integration-test suites.  Lower in production via env.
 _review_limit = int(os.environ.get("RATE_LIMIT_REVIEW", "60"))
 _create_limit = int(os.environ.get("RATE_LIMIT_CREATE", "60"))
+_demo_limit   = int(os.environ.get("RATE_LIMIT_DEMO",   "5"))
 
 _review_limiter = _SlidingWindow(limit=_review_limit, window_seconds=60)
 _create_limiter = _SlidingWindow(limit=_create_limit, window_seconds=60)
+_demo_limiter   = _SlidingWindow(limit=_demo_limit,   window_seconds=60)
 
 limit_review_requests = _make_rate_limit_dep(_review_limiter)
 limit_create_requests = _make_rate_limit_dep(_create_limiter)
+limit_demo_requests   = _make_rate_limit_dep(_demo_limiter)

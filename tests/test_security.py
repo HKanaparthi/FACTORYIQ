@@ -585,6 +585,55 @@ async def test_validate_production_config_exits_on_weak_simulator_token():
 
 
 @pytest.mark.asyncio
+async def test_validate_production_config_exits_on_weak_demo_token():
+    """validate_production_config() must exit when DEMO_RUN_TOKEN is at its
+    insecure default even if the other tokens are strong."""
+    import sys
+    old_bearer  = os.environ.get("MCP_BEARER_TOKEN")
+    old_human   = os.environ.get("MCP_HUMAN_TOKEN")
+    old_sim     = os.environ.get("SIMULATOR_TOKEN")
+    old_demo    = os.environ.get("DEMO_RUN_TOKEN")
+    old_prod    = os.environ.get("PRODUCTION_MODE")
+    old_origins = os.environ.get("ALLOWED_ORIGINS")
+    os.environ["MCP_BEARER_TOKEN"] = "prod-bearer-secret-xxxxxxxxxxxxxxxxxxx"
+    os.environ["MCP_HUMAN_TOKEN"]  = "prod-human-secret-yyyyyyyyyyyyyyyyyyy"
+    os.environ["SIMULATOR_TOKEN"]  = "prod-sim-secret-zzzzzzzzzzzzzzzzzzz"
+    os.environ["DEMO_RUN_TOKEN"]   = "demo-changeme"   # weak default
+    os.environ["PRODUCTION_MODE"]  = "true"
+    os.environ["ALLOWED_ORIGINS"]  = "https://factoryiq.example.com"
+
+    if "api.security" in sys.modules:
+        del sys.modules["api.security"]
+    _app_dir = "/app" if os.path.isdir("/app") else str(
+        (Path(__file__).parent.parent / "app").resolve()
+    )
+    sys.path.insert(0, _app_dir)
+
+    try:
+        try:
+            from api.security import validate_production_config  # type: ignore[import]
+        except ModuleNotFoundError as exc:
+            pytest.skip(f"App dependencies not available in this environment: {exc}")
+        with pytest.raises(SystemExit):
+            validate_production_config()
+    finally:
+        for key, val in [
+            ("MCP_BEARER_TOKEN", old_bearer),
+            ("MCP_HUMAN_TOKEN", old_human),
+            ("SIMULATOR_TOKEN", old_sim),
+            ("DEMO_RUN_TOKEN", old_demo),
+            ("PRODUCTION_MODE", old_prod),
+            ("ALLOWED_ORIGINS", old_origins),
+        ]:
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+        if "api.security" in sys.modules:
+            del sys.modules["api.security"]
+
+
+@pytest.mark.asyncio
 async def test_validate_production_config_passes_valid_config():
     """validate_production_config() must NOT exit when all production
     invariants are satisfied."""
@@ -592,11 +641,13 @@ async def test_validate_production_config_passes_valid_config():
     old_bearer  = os.environ.get("MCP_BEARER_TOKEN")
     old_human   = os.environ.get("MCP_HUMAN_TOKEN")
     old_sim     = os.environ.get("SIMULATOR_TOKEN")
+    old_demo    = os.environ.get("DEMO_RUN_TOKEN")
     old_prod    = os.environ.get("PRODUCTION_MODE")
     old_origins = os.environ.get("ALLOWED_ORIGINS")
     os.environ["MCP_BEARER_TOKEN"] = "prod-bearer-secret-xxxxxxxxxxxxxxxxxxx"
     os.environ["MCP_HUMAN_TOKEN"]  = "prod-human-secret-yyyyyyyyyyyyyyyyyyy"
     os.environ["SIMULATOR_TOKEN"]  = "prod-sim-secret-zzzzzzzzzzzzzzzzzzz"
+    os.environ["DEMO_RUN_TOKEN"]   = "prod-demo-secret-wwwwwwwwwwwwwwwwwww"
     os.environ["PRODUCTION_MODE"]  = "true"
     os.environ["ALLOWED_ORIGINS"]  = "https://factoryiq.example.com"
 
@@ -618,6 +669,7 @@ async def test_validate_production_config_passes_valid_config():
             ("MCP_BEARER_TOKEN", old_bearer),
             ("MCP_HUMAN_TOKEN", old_human),
             ("SIMULATOR_TOKEN", old_sim),
+            ("DEMO_RUN_TOKEN", old_demo),
             ("PRODUCTION_MODE", old_prod),
             ("ALLOWED_ORIGINS", old_origins),
         ]:

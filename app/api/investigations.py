@@ -28,8 +28,10 @@ from typing import Optional
 
 from db import get_pool
 from api.security import (
+    DEMO_RUN_TOKEN as _DEMO_RUN_TOKEN,
     HUMAN_TOKEN as _HUMAN_TOKEN,
     limit_create_requests,
+    limit_demo_requests,
     limit_review_requests,
     require_bearer_token,
     require_human_token,
@@ -47,6 +49,10 @@ router = APIRouter(prefix="/api/investigations", tags=["investigations"])
 # Queue items are dicts (SSE event payload) or None (end-of-stream sentinel).
 # ---------------------------------------------------------------------------
 _active_queues: dict[str, asyncio.Queue] = {}
+
+# Single-slot concurrency guard for the demo-run endpoint.
+# asyncio is single-threaded — no lock needed; check and set are atomic.
+_demo_run_active: bool = False
 
 
 def _get_or_create_queue(investigation_id: str) -> asyncio.Queue:
@@ -72,6 +78,10 @@ class ReviewProxyRequest(BaseModel):
     action: str  # "approve" or "reject"
     notes: Optional[str] = None
     password: str  # validated server-side against MCP_HUMAN_TOKEN
+
+
+class DemoRunRequest(BaseModel):
+    password: str  # validated server-side against DEMO_RUN_TOKEN
 
 
 async def _perform_review(
@@ -559,6 +569,97 @@ async def scripted_run_investigation(
         "investigation_id": investigation_id,
         "status": "running",
         "mode": "scripted",
+        "stream_url": f"/api/investigations/{investigation_id}/stream",
+    }
+
+
+async def _run_demo_and_release(
+    run_scripted_fn,
+    investigation_id: str,
+    asset_id: str,
+    trigger_alarm_id: Optional[str],
+    queue: asyncio.Queue,
+) -> None:
+    """Wrapper that guarantees _demo_run_active is cleared after the scripted runner exits."""
+    global _demo_run_active
+    try:
+        await run_scripted_fn(investigation_id, asset_id, trigger_alarm_id, queue)
+    finally:
+        _demo_run_active = False
+
+
+@router.post("/{investigation_id}/demo-run")
+async def demo_run_investigation(
+    investigation_id: str,
+    body: DemoRunRequest,
+    background_tasks: BackgroundTasks,
+    _rl: None = Depends(limit_demo_requests),
+):
+    """
+    Authenticated demo execution path for production demonstrations.
+    Runs the same deterministic scripted runner as /scripted-run but:
+      - Requires DEMO_RUN_TOKEN password in request body (never in the JS bundle)
+      - Works in production (ALLOW_SCRIPTED_RUNNER state is irrelevant)
+      - Rejects concurrent executions (409) to prevent overlap during demos
+      - Rate-limited to 5 requests/minute/IP
+
+    FindingReport.tsx already renders the [SCRIPTED DEMONSTRATION] badge and
+    SIMULATED DATA NOTICE for findings produced by this runner.
+    """
+    global _demo_run_active
+
+    if not body.password:
+        raise HTTPException(status_code=422, detail="password is required")
+    if body.password != _DEMO_RUN_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid demo password")
+
+    if _demo_run_active:
+        raise HTTPException(
+            status_code=409,
+            detail="A demo run is already in progress. Please wait for it to complete.",
+        )
+
+    try:
+        inv_uuid = uuid.UUID(investigation_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid investigation_id UUID")
+
+    pool = get_pool()
+    inv = await pool.fetchrow(
+        "SELECT asset_id, trigger_alarm_id, status FROM investigations WHERE investigation_id = $1",
+        inv_uuid,
+    )
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    if inv["status"] not in ("in_progress",):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot run demo: investigation status is '{inv['status']}'",
+        )
+
+    _demo_run_active = True
+    queue = _get_or_create_queue(investigation_id)
+
+    from agent.runner import run_scripted_investigation as _run_scripted  # noqa: PLC0415
+
+    trigger_alarm_id = (
+        str(inv["trigger_alarm_id"]) if inv["trigger_alarm_id"] else None
+    )
+
+    background_tasks.add_task(
+        _run_demo_and_release,
+        _run_scripted,
+        investigation_id,
+        inv["asset_id"],
+        trigger_alarm_id,
+        queue,
+    )
+
+    logger.info("Demo run started for investigation %s", investigation_id)
+    return {
+        "investigation_id": investigation_id,
+        "status": "running",
+        "mode": "scripted-demo",
         "stream_url": f"/api/investigations/{investigation_id}/stream",
     }
 

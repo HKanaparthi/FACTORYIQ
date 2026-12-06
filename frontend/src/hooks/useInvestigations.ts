@@ -136,6 +136,29 @@ export function useScriptedRun() {
   })
 }
 
+export function useDemoRun() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ investigationId, password }: { investigationId: string; password: string }) => {
+      if (DEMO_MODE) {
+        return Promise.resolve({
+          investigation_id: investigationId,
+          status: 'in_progress',
+          mode: 'scripted-demo',
+          stream_url: `/api/investigations/${investigationId}/stream`,
+        })
+      }
+      return api.post<{ investigation_id: string; status: string; mode: string; stream_url: string }>(
+        `/api/investigations/${investigationId}/demo-run`,
+        { password },
+      )
+    },
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: ['investigation', vars.investigationId] })
+    },
+  })
+}
+
 export function useReviewInvestigation() {
   const qc = useQueryClient()
   return useMutation({
